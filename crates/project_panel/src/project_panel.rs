@@ -62,7 +62,8 @@ use theme_settings::ThemeSettings;
 use ui::{
     ContextMenu, DecoratedIcon, IconDecoration, IconDecorationKind, IndentGuideColors,
     IndentGuideLayout, Indicator, KeyBinding, ListItem, ListItemSpacing, ProjectEmptyState,
-    ScrollAxes, ScrollableHandle, Scrollbars, StickyCandidate, Tooltip, WithScrollbar, prelude::*,
+    ScrollAxes, ScrollableHandle, Scrollbars, StickyCandidate, Tab, Tooltip, WithScrollbar,
+    prelude::*,
 };
 use util::{
     ResultExt, TakeUntilExt, TryFutureExt,
@@ -2259,6 +2260,96 @@ impl ProjectPanel {
         });
         self.update_visible_entries(Some((worktree_id, NEW_ENTRY_ID)), true, true, window, cx);
         cx.notify();
+    }
+
+    /// Returns the name of the directory that new entries would be created in:
+    /// the selected directory if one is selected, otherwise the project root.
+    fn current_directory_name(&self, cx: &App) -> Option<SharedString> {
+        let project = self.project.read(cx);
+
+        if let Some((worktree, entry)) = self.selected_sub_entry(cx) {
+            let worktree = worktree.read(cx);
+            let name = if entry.is_dir() {
+                entry.path.file_name()
+            } else {
+                entry.path.parent().and_then(|path| path.file_name())
+            };
+            return Some(
+                name.map(|name| name.to_string())
+                    .unwrap_or_else(|| worktree.root_name().as_unix_str().to_string())
+                    .into(),
+            );
+        }
+
+        let root_entry_id = self.state.last_worktree_root_id?;
+        let worktree = project.worktree_for_entry(root_entry_id, cx)?;
+        Some(
+            worktree
+                .read(cx)
+                .root_name()
+                .as_unix_str()
+                .to_string()
+                .into(),
+        )
+    }
+
+    fn render_header(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
+        if self.project.read(cx).is_read_only(cx) {
+            return None;
+        }
+
+        let directory_name = self.current_directory_name(cx)?;
+        let focus_handle = self.focus_handle.clone();
+
+        Some(
+            h_flex()
+                .min_h(Tab::container_height(cx))
+                .w_full()
+                .pl_1()
+                .pr_1()
+                .flex_none()
+                .gap_1()
+                .justify_between()
+                .child(
+                    Label::new(directory_name)
+                        .size(LabelSize::Small)
+                        .color(Color::Muted)
+                        .truncate(),
+                )
+                .child(
+                    h_flex()
+                        .gap_0p5()
+                        .child(
+                            IconButton::new("new-file", IconName::File)
+                                .icon_size(IconSize::Small)
+                                .tooltip(move |_window, cx| {
+                                    Tooltip::for_action_in("New File", &NewFile, &focus_handle, cx)
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.new_file(&NewFile, window, cx);
+                                })),
+                        )
+                        .child(
+                            IconButton::new("new-directory", IconName::FolderAdd)
+                                .icon_size(IconSize::Small)
+                                .tooltip(move |_window, cx| {
+                                    Tooltip::for_action_in(
+                                        "New Folder",
+                                        &NewDirectory,
+                                        &focus_handle,
+                                        cx,
+                                    )
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.new_directory(&NewDirectory, window, cx);
+                                })),
+                        ),
+                ),
+        )
     }
 
     fn unflatten_entry_id(&self, leaf_entry_id: ProjectEntryId) -> ProjectEntryId {
@@ -7092,6 +7183,9 @@ impl Render for ProjectPanel {
                 .track_focus(&self.focus_handle(cx))
                 .child(
                     v_flex()
+                        .when_some(self.render_header(window, cx), |this, header| {
+                            this.child(header)
+                        })
                         .child(
                             uniform_list("entries", item_count, {
                                 cx.processor(|this, range: Range<usize>, window, cx| {
